@@ -1,0 +1,6 @@
+The clinic offers:
+- cardiology
+- dermatology
+- neurology
+- MRI
+- blood analysis
