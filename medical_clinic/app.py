@@ -1,12 +1,7 @@
 import streamlit as st
 from psycopg import Error as PsycopgError
 
-from agents import (
-    billing_agent,
-    medical_info_agent,
-    scheduling_agent,
-)
-from agents.triage import triage_agent
+from agents.orchestrator import handle_request
 from database.connection import check_database_connection
 
 st.set_page_config(
@@ -40,43 +35,26 @@ if "messages" not in st.session_state:
         }
     ]
 
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+messages_box = st.container(height=500, border=True)
+with messages_box:
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
 
 prompt = st.chat_input("Ask a question or describe what you need")
 
 if prompt:
     st.session_state.messages.append({"role": "user", "content": prompt})
 
-    with st.chat_message("user"):
-        st.markdown(prompt)
+    with messages_box:
+        with st.chat_message("user"):
+            st.markdown(prompt)
 
-    agents_by_category = {
-        "appointment": scheduling_agent,
-        "medical_info": medical_info_agent,
-        "billing": billing_agent,
-    }
+        with st.chat_message("assistant"):
+            with st.spinner("Thinking..."):
+                response = handle_request(prompt)
 
-    with st.chat_message("assistant"):
-        with st.spinner("Thinking..."):
-            category = triage_agent(prompt)
-            if category == "emergency":
-                response = (
-                    "This may be a medical emergency. Contact local emergency "
-                    "services immediately or go to the nearest emergency department."
-                )
-            else:
-                agent = agents_by_category.get(category)
-                if agent is None:
-                    response = (
-                        "I'm sorry, I couldn't understand your request. "
-                        "Please try asking about appointments, medical information, or billing."
-                    )
-                else:
-                    response = agent(prompt)
-
-        st.markdown(response)
+            st.markdown(response)
 
     st.session_state.messages.append(
         {"role": "assistant", "content": response}

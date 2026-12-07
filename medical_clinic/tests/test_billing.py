@@ -4,9 +4,9 @@ from decimal import Decimal
 from types import ModuleType
 from unittest.mock import Mock, patch
 
-rag_stub = ModuleType("rag")
+rag_stub = ModuleType("agents.memory.rag")
 rag_stub.retrieve_context = Mock(return_value="")
-sys.modules.setdefault("rag", rag_stub)
+sys.modules.setdefault("agents.memory.rag", rag_stub)
 
 from agents.billing import billing_agent  # noqa: E402
 from services.procedure_price_service import (  # noqa: E402
@@ -72,7 +72,15 @@ class BillingAgentTests(unittest.TestCase):
         self.addCleanup(self.database_patch.stop)
         self.model_patch = patch(
             "agents.billing.ollama.chat",
-            return_value={"message": {"content": "Grounded billing answer."}},
+            return_value={
+                "message": {
+                    "content": (
+                        '{"status":"answered",'
+                        '"response":"Grounded billing answer.",'
+                        '"category":"","reason":""}'
+                    )
+                }
+            },
         )
         self.model = self.model_patch.start()
         self.addCleanup(self.model_patch.stop)
@@ -80,7 +88,12 @@ class BillingAgentTests(unittest.TestCase):
     def test_single_procedure_context_is_sent_to_the_llm(self) -> None:
         response = billing_agent("How much is an EKG?")
 
-        self.assertEqual(response, "Grounded billing answer.")
+        self.assertEqual(response.response, "Grounded billing answer.")
+        expected_statuses = ["answered", "handoff"]
+        self.assertEqual(
+            self.model.call_args.kwargs["format"]["properties"]["status"]["enum"],
+            expected_statuses,
+        )
         prompt = self.model.call_args.kwargs["messages"][0]["content"]
         self.assertIn("Electrocardiogramă (EKG)", prompt)
         self.assertIn("100.00 RON", prompt)
@@ -105,6 +118,22 @@ class BillingAgentTests(unittest.TestCase):
                 billing_agent("How much is an EKG?")
 
         self.model.assert_not_called()
+
+    def test_out_of_scope_request_returns_a_handoff(self) -> None:
+        self.model.return_value = {
+            "message": {
+                "content": (
+                    '{"status":"handoff","category":"medical_info",'
+                    '"reason":"This is a medical information question.",'
+                    '"response":""}'
+                )
+            }
+        }
+
+        result = billing_agent("What might cause a headache?")
+
+        self.assertEqual(result.status, "handoff")
+        self.assertEqual(result.category, "medical_info")
 
 
 if __name__ == "__main__":

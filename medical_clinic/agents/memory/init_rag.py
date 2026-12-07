@@ -1,4 +1,4 @@
-from rag import load_documents
+from .rag import load_documents
 
 load_documents()
 

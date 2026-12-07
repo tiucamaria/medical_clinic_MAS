@@ -6,9 +6,9 @@ from unittest.mock import Mock, patch
 
 from streamlit.testing.v1 import AppTest
 
-rag_stub = ModuleType("rag")
+rag_stub = ModuleType("agents.memory.rag")
 rag_stub.retrieve_context = Mock(return_value="")
-sys.modules.setdefault("rag", rag_stub)
+sys.modules.setdefault("agents.memory.rag", rag_stub)
 
 
 class AppRoutingTests(unittest.TestCase):
