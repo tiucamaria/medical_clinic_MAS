@@ -9,10 +9,14 @@ rag_stub.retrieve_context = lambda _query: ""
 sys.modules.setdefault("agents.memory.rag", rag_stub)
 
 from services.appointment_service import (  # noqa: E402
+    AmbiguousAppointment,
+    AppointmentNotFound,
     AppointmentConfirmation,
     AppointmentSlotUnavailable,
     AvailableSlot,
     book_appointment,
+    cancel_appointment,
+    find_appointments_for_cancellation,
     get_available_slots,
 )
 
@@ -55,7 +59,7 @@ class AppointmentServiceTests(unittest.TestCase):
         executed_queries = []
 
         def execute(query, parameters=()):
-            executed_queries.append(query)
+            executed_queries.append((query, parameters))
             cursor = Mock()
             if "FROM patients" in query:
                 cursor.fetchone.return_value = None
@@ -106,9 +110,21 @@ class AppointmentServiceTests(unittest.TestCase):
                 time(10, 30),
             ),
         )
-        self.assertTrue(any("INSERT INTO patients" in query for query in executed_queries))
         self.assertTrue(
-            any("INSERT INTO appointments" in query for query in executed_queries)
+            any("INSERT INTO patients" in query for query, _ in executed_queries)
+        )
+        self.assertTrue(
+            any("INSERT INTO appointments" in query for query, _ in executed_queries)
+        )
+        appointment_insert = next(
+            (query, parameters)
+            for query, parameters in executed_queries
+            if "INSERT INTO appointments" in query
+        )
+        self.assertIn("hour", appointment_insert[0])
+        self.assertEqual(
+            appointment_insert[1],
+            (7, 3, 14, requested_date, time(10, 30)),
         )
 
     def test_existing_booking_is_returned_without_duplicate_inserts(self) -> None:
@@ -245,6 +261,137 @@ class AppointmentServiceTests(unittest.TestCase):
                 for call in connection.execute.call_args_list
             )
         )
+
+    def test_finds_cancellation_match_without_appointment_id(self) -> None:
+        row = (
+            22,
+            "Ana Ionescu",
+            "Dr. Ana Ionescu",
+            "Cardiologie",
+            date(2026, 12, 8),
+            time(10, 30),
+        )
+        connection = make_connection()
+        connection.execute.return_value.fetchall.return_value = [row]
+
+        with patch(
+            "services.appointment_service.connect_to_database",
+            return_value=connection,
+        ):
+            matches = find_appointments_for_cancellation(
+                "Ana Ionescu",
+                date(2026, 12, 8),
+                time(10, 30),
+                "Cardiologie",
+            )
+
+        self.assertEqual(matches, [AppointmentConfirmation(*row)])
+        query, parameters = connection.execute.call_args.args
+        self.assertIn("lower(patient.full_name) = lower(%s)", query)
+        self.assertIn("lower(doctor.specialization) = lower(%s)", query)
+        self.assertEqual(
+            parameters,
+            ("Ana Ionescu", date(2026, 12, 8), time(10, 30), "Cardiologie", "", ""),
+        )
+        self.assertNotIn("appointment.id_appointment = %s", query)
+
+    def test_cancellation_deletes_appointment_row_only(self) -> None:
+        row = (
+            22,
+            "Ana Ionescu",
+            "Dr. Ana Ionescu",
+            "Cardiologie",
+            date(2026, 12, 8),
+            time(10, 30),
+            14,
+            7,
+        )
+        connection = make_connection()
+
+        def execute(query, _parameters=()):
+            cursor = Mock()
+            if "FOR UPDATE OF appointment, patient" in query:
+                cursor.fetchall.return_value = [row]
+            elif "DELETE FROM appointments" in query:
+                cursor.fetchone.return_value = (22,)
+            return cursor
+
+        connection.execute.side_effect = execute
+
+        with patch(
+            "services.appointment_service.connect_to_database",
+            return_value=connection,
+        ):
+            result = cancel_appointment(
+                "Ana Ionescu",
+                date(2026, 12, 8),
+                time(10, 30),
+                "Cardiologie",
+            )
+
+        self.assertEqual(result, AppointmentConfirmation(*row[:6]))
+        queries = [call.args[0] for call in connection.execute.call_args_list]
+        self.assertIn("DELETE FROM appointments", queries[-1])
+        self.assertNotIn("DELETE FROM patients", "\n".join(queries))
+        self.assertEqual(connection.execute.call_args_list[-1].args[1], (22, 7))
+
+    def test_ambiguous_cancellation_does_not_delete_any_appointment(self) -> None:
+        rows = [
+            (
+                22,
+                "Ana Ionescu",
+                "Dr. Ana Ionescu",
+                "Cardiologie",
+                date(2026, 12, 8),
+                time(10, 30),
+                14,
+                7,
+            ),
+            (
+                23,
+                "Ana Ionescu",
+                "Dr. Mihai Popescu",
+                "Cardiologie",
+                date(2026, 12, 8),
+                time(10, 30),
+                18,
+                7,
+            ),
+        ]
+        connection = make_connection()
+        connection.execute.return_value.fetchall.return_value = rows
+
+        with patch(
+            "services.appointment_service.connect_to_database",
+            return_value=connection,
+        ):
+            with self.assertRaises(AmbiguousAppointment):
+                cancel_appointment(
+                    "Ana Ionescu",
+                    date(2026, 12, 8),
+                    time(10, 30),
+                    "Cardiologie",
+                )
+
+        self.assertEqual(connection.execute.call_count, 1)
+
+    def test_missing_cancellation_match_is_not_deleted(self) -> None:
+        connection = make_connection()
+        connection.execute.return_value.fetchall.return_value = []
+
+        with patch(
+            "services.appointment_service.connect_to_database",
+            return_value=connection,
+        ):
+            with self.assertRaises(AppointmentNotFound):
+                cancel_appointment(
+                    "Ana Ionescu",
+                    date(2026, 12, 8),
+                    time(10, 30),
+                    "Cardiologie",
+                )
+
+        self.assertEqual(connection.execute.call_count, 1)
 
 
 if __name__ == "__main__":

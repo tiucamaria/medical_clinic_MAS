@@ -52,6 +52,26 @@ class TriageRetryTests(unittest.TestCase):
         )
         self.assertEqual(available_categories, "appointment, medical_info, emergency")
 
+    def test_explicit_cancellation_routes_to_appointments(self) -> None:
+        with patch(
+            "agents.triage.ollama.chat",
+            return_value={"message": {"content": "medical_info"}},
+        ):
+            category = triage_agent("Please cancel my appointment.")
+
+        self.assertEqual(category, "appointment")
+
+    def test_cancellation_heuristic_does_not_override_emergency_triage(self) -> None:
+        with patch(
+            "agents.triage.ollama.chat",
+            return_value={"message": {"content": "emergency"}},
+        ):
+            category = triage_agent(
+                "I need to cancel, and I am having severe chest pain."
+            )
+
+        self.assertEqual(category, "emergency")
+
 
 if __name__ == "__main__":
     unittest.main()

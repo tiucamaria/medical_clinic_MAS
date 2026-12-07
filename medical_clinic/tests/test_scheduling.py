@@ -45,6 +45,7 @@ class SchedulingAgentTests(unittest.TestCase):
             "doctor_name": "",
             "appointment_date": "",
             "appointment_time": "",
+            "specialization": "",
         }
         with patch(
             "agents.scheduling.ollama.chat",
@@ -61,7 +62,7 @@ class SchedulingAgentTests(unittest.TestCase):
         self.assertIn("Dr. Ana Ionescu", prompt)
         self.assertEqual(
             chat.call_args.kwargs["format"]["properties"]["action"]["enum"],
-            ["ask", "book", "handoff"],
+            ["ask", "book", "cancel", "handoff"],
         )
         self.assertFalse(chat.call_args.kwargs["think"])
 
@@ -103,6 +104,7 @@ class SchedulingAgentTests(unittest.TestCase):
             "doctor_name": "Dr. Ana Ionescu",
             "appointment_date": "2026-12-08",
             "appointment_time": "10:30",
+            "specialization": "",
         }
         booking = AppointmentConfirmation(
             22,
@@ -145,6 +147,7 @@ class SchedulingAgentTests(unittest.TestCase):
             "doctor_name": "Dr. Unknown",
             "appointment_date": "2026-12-08",
             "appointment_time": "10:30",
+            "specialization": "",
         }
         with (
             patch(
@@ -164,6 +167,111 @@ class SchedulingAgentTests(unittest.TestCase):
 
         book.assert_called_once()
         self.assertIn("not available", result.response)
+
+    def test_cancellation_matches_patient_details_without_an_appointment_id(self) -> None:
+        decision = {
+            "action": "cancel",
+            "response": "",
+            "category": "",
+            "reason": "",
+            "patient_name": "Ana Ionescu",
+            "phone": "",
+            "doctor_name": "",
+            "appointment_date": "2026-12-08",
+            "appointment_time": "10:30",
+            "specialization": "Cardiologie",
+        }
+        appointment = AppointmentConfirmation(
+            22,
+            "Ana Ionescu",
+            "Dr. Ana Ionescu",
+            "Cardiologie",
+            self.slot.appointment_date,
+            self.slot.start_time,
+        )
+        with (
+            patch(
+                "agents.scheduling.ollama.chat",
+                return_value={"message": {"content": json.dumps(decision)}},
+            ),
+            patch(
+                "agents.scheduling.find_appointments_for_cancellation",
+                return_value=[appointment],
+            ) as find_appointment,
+            patch("agents.scheduling.cancel_appointment") as cancel,
+        ):
+            result = scheduling_agent("Cancel my cardiology appointment.")
+
+        find_appointment.assert_called_once_with(
+            "Ana Ionescu",
+            date(2026, 12, 8),
+            time(10, 30),
+            "Cardiologie",
+            "",
+        )
+        cancel.assert_not_called()
+        self.assertIn("Confirm cancellation of this appointment", result.response)
+        self.assertIn("Reply exactly: YES, CANCEL", result.response)
+        self.assertNotIn("appointment id", result.response.lower())
+
+        with (
+            patch(
+                "agents.scheduling.cancel_appointment",
+                return_value=appointment,
+            ) as cancel,
+            patch("agents.scheduling.ollama.chat") as chat,
+            patch("agents.scheduling.get_available_slots") as get_slots,
+        ):
+            cancelled = scheduling_agent(
+                "YES, CANCEL",
+                conversation_context=(
+                    f"assistant: {result.response}\nuser: YES, CANCEL"
+                ),
+            )
+
+        cancel.assert_called_once_with(
+            "Ana Ionescu",
+            date(2026, 12, 8),
+            time(10, 30),
+            "Cardiologie",
+            "Dr. Ana Ionescu",
+        )
+        chat.assert_not_called()
+        get_slots.assert_not_called()
+        self.assertIn("has been cancelled", cancelled.response)
+
+    def test_ambiguous_cancellation_asks_for_doctor_name_without_deleting(self) -> None:
+        decision = {
+            "action": "cancel",
+            "response": "",
+            "category": "",
+            "reason": "",
+            "patient_name": "Ana Ionescu",
+            "phone": "",
+            "doctor_name": "",
+            "appointment_date": "2026-12-08",
+            "appointment_time": "10:30",
+            "specialization": "Cardiologie",
+        }
+        matches = [
+            self.slot._replace(doctor_name="Dr. Ana Ionescu"),
+            self.slot._replace(doctor_name="Dr. Mihai Popescu"),
+        ]
+        with (
+            patch(
+                "agents.scheduling.ollama.chat",
+                return_value={"message": {"content": json.dumps(decision)}},
+            ),
+            patch(
+                "agents.scheduling.find_appointments_for_cancellation",
+                return_value=matches,
+            ),
+            patch("agents.scheduling.cancel_appointment") as cancel,
+        ):
+            result = scheduling_agent("Cancel the cardiology appointment.")
+
+        cancel.assert_not_called()
+        self.assertIn("Which doctor", result.response)
 
 
 if __name__ == "__main__":

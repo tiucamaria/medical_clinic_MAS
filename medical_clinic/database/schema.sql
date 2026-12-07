@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS appointments (
     id_doctor INTEGER NOT NULL,
     id_schedule INTEGER NOT NULL,
     appointment_date DATE NOT NULL,
+    hour TIME NOT NULL,
     CONSTRAINT fk_appointments_patient
         FOREIGN KEY (id_patient) REFERENCES patients (id_patient)
         ON DELETE RESTRICT,
@@ -65,6 +66,18 @@ CREATE TABLE IF NOT EXISTS appointments (
         UNIQUE (id_schedule, appointment_date)
 );
 
+ALTER TABLE appointments
+    ADD COLUMN IF NOT EXISTS hour TIME;
+
+UPDATE appointments AS appointment
+SET hour = schedule.start_time
+FROM doctor_schedule AS schedule
+WHERE schedule.id_schedule = appointment.id_schedule
+  AND appointment.hour IS DISTINCT FROM schedule.start_time;
+
+ALTER TABLE appointments
+    ALTER COLUMN hour SET NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_appointments_patient
     ON appointments (id_patient);
 
@@ -80,14 +93,15 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
     scheduled_weekday INTEGER;
+    scheduled_start_time TIME;
 BEGIN
     IF NEW.appointment_date < CURRENT_DATE THEN
         RAISE EXCEPTION 'Appointment date cannot be in the past.'
             USING ERRCODE = '23514';
     END IF;
 
-    SELECT day_of_week
-    INTO scheduled_weekday
+    SELECT day_of_week, start_time
+    INTO scheduled_weekday, scheduled_start_time
     FROM doctor_schedule
     WHERE id_schedule = NEW.id_schedule
       AND id_doctor = NEW.id_doctor
@@ -103,6 +117,11 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
+    IF NEW.hour IS DISTINCT FROM scheduled_start_time THEN
+        RAISE EXCEPTION 'Appointment hour must match the selected schedule slot.'
+            USING ERRCODE = '23514';
+    END IF;
+
     RETURN NEW;
 END;
 $$;
@@ -110,7 +129,8 @@ $$;
 DROP TRIGGER IF EXISTS trg_appointments_validate_booking ON appointments;
 
 CREATE TRIGGER trg_appointments_validate_booking
-BEFORE INSERT OR UPDATE OF id_patient, id_doctor, id_schedule, appointment_date
+BEFORE INSERT OR UPDATE OF
+    id_patient, id_doctor, id_schedule, appointment_date, hour
 ON appointments
 FOR EACH ROW
 EXECUTE FUNCTION validate_appointment_booking();

@@ -29,9 +29,50 @@ class AppointmentSlotUnavailable(Exception):
     pass
 
 
+class AppointmentNotFound(Exception):
+    pass
+
+
+class AmbiguousAppointment(Exception):
+    def __init__(self, appointments: list[AppointmentConfirmation]) -> None:
+        self.appointments = appointments
+        super().__init__("More than one appointment matches those details.")
+
+
 class InvalidAppointmentDetails(Exception):
     pass
 
+
+_CANCELLATION_MATCH_QUERY = """
+SELECT
+    appointment.id_appointment,
+    patient.full_name,
+    doctor.full_name,
+    doctor.specialization,
+    appointment.appointment_date,
+    appointment.hour,
+    schedule.id_schedule,
+    appointment.id_patient
+FROM appointments AS appointment
+JOIN patients AS patient
+  ON patient.id_patient = appointment.id_patient
+JOIN doctors AS doctor
+  ON doctor.id_doctor = appointment.id_doctor
+JOIN doctor_schedule AS schedule
+  ON schedule.id_schedule = appointment.id_schedule
+WHERE lower(patient.full_name) = lower(%s)
+  AND appointment.appointment_date = %s
+  AND appointment.hour = %s
+  AND lower(doctor.specialization) = lower(%s)
+  AND (%s = '' OR lower(doctor.full_name) = lower(%s))
+  AND appointment.appointment_date >= CURRENT_DATE
+  AND (
+      appointment.appointment_date > CURRENT_DATE
+      OR appointment.hour > LOCALTIME
+  )
+ORDER BY appointment.id_appointment
+LIMIT 2
+"""
 
 _AVAILABLE_SLOTS_QUERY = """
 WITH ranked_slots AS (
@@ -134,6 +175,123 @@ def get_available_slots(days_ahead: int = 30, limit: int = 100) -> list[Availabl
     return [AvailableSlot(*row) for row in rows]
 
 
+def _validate_cancellation_details(
+    patient_name: str,
+    appointment_date: date,
+    appointment_time: time,
+    specialization: str,
+    doctor_name: str,
+) -> tuple[str, str, str]:
+    if not isinstance(patient_name, str):
+        raise InvalidAppointmentDetails("Please provide the patient's full name.")
+    patient_name = " ".join(patient_name.split())
+    if not patient_name or len(patient_name) > 150:
+        raise InvalidAppointmentDetails("Please provide the patient's full name.")
+    if not isinstance(appointment_date, date):
+        raise InvalidAppointmentDetails("Please provide the appointment date.")
+    if not isinstance(appointment_time, time) or appointment_time.tzinfo is not None:
+        raise InvalidAppointmentDetails("Please provide the appointment time.")
+    if not isinstance(specialization, str):
+        raise InvalidAppointmentDetails("Please provide the medical specialization.")
+    specialization = " ".join(specialization.split())
+    if not specialization or len(specialization) > 150:
+        raise InvalidAppointmentDetails("Please provide the medical specialization.")
+    if not isinstance(doctor_name, str):
+        raise InvalidAppointmentDetails("Please provide the doctor's name.")
+    doctor_name = " ".join(doctor_name.split())
+    if len(doctor_name) > 150:
+        raise InvalidAppointmentDetails("Please provide a valid doctor's name.")
+    return patient_name, specialization, doctor_name
+
+
+def _appointment_slot_lock_key(schedule_id: int, appointment_date: date) -> str:
+    return f"appointment-slot:{schedule_id}:{appointment_date.isoformat()}"
+
+
+def find_appointments_for_cancellation(
+    patient_name: str,
+    appointment_date: date,
+    appointment_time: time,
+    specialization: str,
+    doctor_name: str = "",
+) -> list[AppointmentConfirmation]:
+    patient_name, specialization, doctor_name = _validate_cancellation_details(
+        patient_name,
+        appointment_date,
+        appointment_time,
+        specialization,
+        doctor_name,
+    )
+    with connect_to_database() as connection:
+        rows = connection.execute(
+            _CANCELLATION_MATCH_QUERY,
+            (
+                patient_name,
+                appointment_date,
+                appointment_time,
+                specialization,
+                doctor_name,
+                doctor_name,
+            ),
+        ).fetchall()
+    return [AppointmentConfirmation(*row[:6]) for row in rows]
+
+
+def cancel_appointment(
+    patient_name: str,
+    appointment_date: date,
+    appointment_time: time,
+    specialization: str,
+    doctor_name: str = "",
+) -> AppointmentConfirmation:
+    patient_name, specialization, doctor_name = _validate_cancellation_details(
+        patient_name,
+        appointment_date,
+        appointment_time,
+        specialization,
+        doctor_name,
+    )
+    with connect_to_database() as connection:
+        rows = connection.execute(
+            _CANCELLATION_MATCH_QUERY.replace(
+                "LIMIT 2",
+                "FOR UPDATE OF appointment, patient\nLIMIT 2",
+            ),
+            (
+                patient_name,
+                appointment_date,
+                appointment_time,
+                specialization,
+                doctor_name,
+                doctor_name,
+            ),
+        ).fetchall()
+        matches = [AppointmentConfirmation(*row[:6]) for row in rows]
+        if not matches:
+            raise AppointmentNotFound
+        if len(matches) > 1:
+            raise AmbiguousAppointment(matches)
+
+        row = rows[0]
+        connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (_appointment_slot_lock_key(row[6], appointment_date),),
+        )
+        deleted = connection.execute(
+            """
+            DELETE FROM appointments
+            WHERE id_appointment = %s
+              AND id_patient = %s
+            RETURNING id_appointment
+            """,
+            (row[0], row[7]),
+        ).fetchone()
+        if deleted is None:
+            raise AppointmentNotFound
+
+    return matches[0]
+
+
 def book_appointment(
     patient_name: str,
     phone: str,
@@ -185,7 +343,7 @@ def book_appointment(
             schedule_id, doctor_id, doctor_name, specialization, start_time = slot
             connection.execute(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
-                (f"appointment-slot:{schedule_id}:{appointment_date.isoformat()}",),
+                (_appointment_slot_lock_key(schedule_id, appointment_date),),
             )
             patient_key = f"patient:{normalized_phone}:{patient_name.casefold()}"
             connection.execute(
@@ -212,7 +370,7 @@ def book_appointment(
                         doctor.full_name,
                         doctor.specialization,
                         appointment.appointment_date,
-                        schedule.start_time
+                        appointment.hour
                     FROM appointments AS appointment
                     JOIN patients AS patient
                       ON patient.id_patient = appointment.id_patient
@@ -226,7 +384,7 @@ def book_appointment(
                       AND appointment.appointment_date >= CURRENT_DATE
                       AND (
                           appointment.appointment_date > CURRENT_DATE
-                          OR schedule.start_time > LOCALTIME
+                          OR appointment.hour > LOCALTIME
                       )
                     """,
                     (patient[0], schedule_id, appointment_date),
@@ -265,12 +423,13 @@ def book_appointment(
                     id_patient,
                     id_doctor,
                     id_schedule,
-                    appointment_date
+                    appointment_date,
+                    hour
                 )
-                VALUES (%s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s)
                 RETURNING id_appointment
                 """,
-                (patient[0], doctor_id, schedule_id, appointment_date),
+                (patient[0], doctor_id, schedule_id, appointment_date, start_time),
             ).fetchone()
             if appointment is None:
                 raise AppointmentSlotUnavailable

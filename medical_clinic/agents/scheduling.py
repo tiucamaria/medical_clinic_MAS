@@ -1,13 +1,18 @@
 import json
 import logging
+import re
 from datetime import date, time
 
 import ollama
 
 from services.appointment_service import (
+    AmbiguousAppointment,
+    AppointmentNotFound,
     AppointmentSlotUnavailable,
     InvalidAppointmentDetails,
     book_appointment,
+    cancel_appointment,
+    find_appointments_for_cancellation,
     get_available_slots,
 )
 from .config import MODEL
@@ -23,7 +28,10 @@ _INVALID_RESPONSE = (
 _SCHEDULING_SCHEMA = {
     "type": "object",
     "properties": {
-        "action": {"type": "string", "enum": ["ask", "book", "handoff"]},
+        "action": {
+            "type": "string",
+            "enum": ["ask", "book", "cancel", "handoff"],
+        },
         "response": {"type": "string"},
         "category": {
             "type": "string",
@@ -35,6 +43,7 @@ _SCHEDULING_SCHEMA = {
         "doctor_name": {"type": "string"},
         "appointment_date": {"type": "string"},
         "appointment_time": {"type": "string"},
+        "specialization": {"type": "string"},
     },
     "required": [
         "action",
@@ -46,9 +55,48 @@ _SCHEDULING_SCHEMA = {
         "doctor_name",
         "appointment_date",
         "appointment_time",
+        "specialization",
     ],
     "additionalProperties": False,
 }
+
+
+def _pending_cancellation(
+    text: str,
+    conversation_context: str,
+) -> tuple[str, str, str, str, str] | None:
+    if not re.fullmatch(r"\s*YES,\s*CANCEL\s*[.!]?\s*", text, re.IGNORECASE):
+        return None
+
+    current_message = f"user: {text}"
+    if conversation_context.endswith(current_message):
+        conversation_context = conversation_context[: -len(current_message)].rstrip()
+    if not conversation_context:
+        return None
+
+    messages = re.split(
+        r"(?m)(?=^(?:user|assistant): )",
+        conversation_context.strip(),
+    )
+    match = re.fullmatch(
+        r"assistant: Confirm cancellation of this appointment:\n"
+        r"Patient: (?P<patient_name>[^\r\n]+)\n"
+        r"Doctor: (?P<doctor_name>[^\r\n]+)\n"
+        r"Specialization: (?P<specialization>[^\r\n]+)\n"
+        r"Date: (?P<appointment_date>\d{4}-\d{2}-\d{2})\n"
+        r"Time: (?P<appointment_time>\d{2}:\d{2})\n"
+        r"Reply exactly: YES, CANCEL",
+        messages[-1].strip(),
+    )
+    if match is None:
+        return None
+    return (
+        match.group("patient_name"),
+        match.group("doctor_name"),
+        match.group("specialization"),
+        match.group("appointment_date"),
+        match.group("appointment_time"),
+    )
 
 
 def _format_slots(slots) -> str:
@@ -93,19 +141,85 @@ def _missing_details_response(
     return response
 
 
+def _missing_cancellation_details_response(
+    patient_name: str,
+    appointment_date: str,
+    appointment_time: str,
+    specialization: str,
+) -> str:
+    missing = []
+    if not patient_name:
+        missing.append("the patient's full name")
+    if not appointment_date:
+        missing.append("the appointment date")
+    if not appointment_time:
+        missing.append("the appointment time")
+    if not specialization:
+        missing.append("the medical specialization")
+    return "To find the appointment to cancel, please provide " + ", ".join(missing) + "."
+
+
 def scheduling_agent(
     text: str,
     *,
     conversation_context: str = "",
 ) -> AgentResult:
+    pending_cancellation = _pending_cancellation(text, conversation_context)
+    if pending_cancellation is not None:
+        patient_name, doctor_name, specialization, appointment_date, appointment_time = (
+            pending_cancellation
+        )
+        try:
+            appointment = cancel_appointment(
+                patient_name,
+                date.fromisoformat(appointment_date),
+                time.fromisoformat(appointment_time),
+                specialization,
+                doctor_name,
+            )
+        except AppointmentNotFound:
+            return AgentResult(
+                status="answered",
+                response=(
+                    "I couldn't find that upcoming appointment, so nothing "
+                    "was cancelled. Please check the details or contact the clinic."
+                ),
+            )
+        except AmbiguousAppointment:
+            return AgentResult(
+                status="answered",
+                response=(
+                    "More than one appointment still matches those details, "
+                    "so nothing was cancelled. Please contact the clinic to "
+                    "avoid cancelling the wrong appointment."
+                ),
+            )
+        except InvalidAppointmentDetails as error:
+            return AgentResult(status="answered", response=str(error))
+        return AgentResult(
+            status="answered",
+            response=(
+                f"The {appointment.specialization} appointment with "
+                f"{appointment.doctor_name} on "
+                f"{appointment.appointment_date.isoformat()} at "
+                f"{appointment.start_time.strftime('%H:%M')} has been cancelled."
+            ),
+        )
+
     slots = get_available_slots()
     prompt = f"""
 You are the clinic's appointment scheduling assistant.
 
-Use the recent conversation to collect these required details:
-- Patient's full name
-- Patient's phone number
-- A specific date, doctor, and time for an available slot
+For a new booking, use the recent conversation to collect the patient's full
+name and phone number, plus a specific date, doctor, and time for an available
+slot.
+
+For cancellation, collect the patient's full name, appointment date, exact
+time, and medical specialization. Do not request an appointment ID or phone
+number. If those details match more than one appointment, ask for the doctor's
+name to disambiguate. Never cancel immediately: the application verifies the
+match and asks the patient to confirm the displayed appointment. Return
+appointment_date as YYYY-MM-DD and appointment_time as 24-hour HH:MM.
 
 Do not invent a slot or choose one for the patient. For a booking, use the
 specific doctor, date, and time requested or selected by the patient. The
@@ -181,6 +295,109 @@ Available database slots:
             _LOGGER.error("Scheduling model returned an empty follow-up question.")
             return AgentResult(status="answered", response=_INVALID_RESPONSE)
         return AgentResult(status="answered", response=answer.strip())
+
+    if action == "cancel":
+        patient_name = decision.get("patient_name", "")
+        appointment_date = decision.get("appointment_date", "")
+        appointment_time = decision.get("appointment_time", "")
+        specialization = decision.get("specialization", "")
+        doctor_name = decision.get("doctor_name", "")
+        patient_name = patient_name.strip() if isinstance(patient_name, str) else ""
+        appointment_date = (
+            appointment_date.strip()
+            if isinstance(appointment_date, str)
+            else ""
+        )
+        appointment_time = (
+            appointment_time.strip()
+            if isinstance(appointment_time, str)
+            else ""
+        )
+        specialization = (
+            specialization.strip()
+            if isinstance(specialization, str)
+            else ""
+        )
+        doctor_name = doctor_name.strip() if isinstance(doctor_name, str) else ""
+        if (
+            not patient_name
+            or not appointment_date
+            or not appointment_time
+            or not specialization
+        ):
+            return AgentResult(
+                status="answered",
+                response=_missing_cancellation_details_response(
+                    patient_name,
+                    appointment_date,
+                    appointment_time,
+                    specialization,
+                ),
+            )
+        try:
+            selected_date = date.fromisoformat(appointment_date)
+            selected_time = time.fromisoformat(appointment_time)
+            appointments = find_appointments_for_cancellation(
+                patient_name,
+                selected_date,
+                selected_time,
+                specialization,
+                doctor_name,
+            )
+        except ValueError:
+            return AgentResult(
+                status="answered",
+                response=(
+                    "Please provide the appointment date as YYYY-MM-DD and "
+                    "the time in 24-hour HH:MM format."
+                ),
+            )
+        except InvalidAppointmentDetails as error:
+            return AgentResult(status="answered", response=str(error))
+        if not appointments:
+            return AgentResult(
+                status="answered",
+                response=(
+                    "I couldn't find an upcoming appointment matching those "
+                    "details. Please check the patient's name, date, time, "
+                    "and specialization."
+                ),
+            )
+        if len(appointments) > 1:
+            doctors = list(dict.fromkeys(item.doctor_name for item in appointments))
+            if len(doctors) > 1:
+                options = ", ".join(doctors)
+                return AgentResult(
+                    status="answered",
+                    response=(
+                        "More than one appointment matches those details. "
+                        f"Which doctor should I cancel it with: {options}?"
+                    ),
+                )
+            return AgentResult(
+                status="answered",
+                response=(
+                    "More than one appointment matches those details, so I "
+                    "can't safely choose one. Please contact the clinic."
+                ),
+            )
+
+        appointment = appointments[0]
+        patient_name = " ".join(appointment.patient_name.split())
+        doctor_name = " ".join(appointment.doctor_name.split())
+        specialization = " ".join(appointment.specialization.split())
+        return AgentResult(
+            status="answered",
+            response=(
+                "Confirm cancellation of this appointment:\n"
+                f"Patient: {patient_name}\n"
+                f"Doctor: {doctor_name}\n"
+                f"Specialization: {specialization}\n"
+                f"Date: {appointment.appointment_date.isoformat()}\n"
+                f"Time: {appointment.start_time.strftime('%H:%M')}\n"
+                "Reply exactly: YES, CANCEL"
+            ),
+        )
 
     if action != "book":
         _LOGGER.error("Scheduling model returned an invalid action.")

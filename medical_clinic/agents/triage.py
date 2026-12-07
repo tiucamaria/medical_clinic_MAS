@@ -35,6 +35,20 @@ _BILLING_INTENT_TERMS = {
     "proceduri",
 }
 
+_APPOINTMENT_CHANGE_TERMS = {
+    "cancel",
+    "canceled",
+    "canceling",
+    "cancelled",
+    "cancelling",
+    "cancellation",
+    "postpone",
+    "postponed",
+    "reschedule",
+    "rescheduled",
+    "rescheduling",
+}
+
 
 def triage_agent(
     text,
@@ -76,8 +90,9 @@ Classify the request these remaining categories:
 Classify questions about clinic procedures, available services, and prices as
 billing, not medical_info. Classify emergency situations as emergency, even if
 the user also asks about a price.
-Use recent conversation context to classify short follow-up replies in an
-ongoing appointment flow as appointment requests.
+Classify appointment booking, cancellation, and rescheduling requests as
+appointment. Use recent conversation context to classify short follow-up
+replies in an ongoing appointment flow as appointment requests.
 
 Return only category name.
 
@@ -102,5 +117,12 @@ Text:
         and request_terms.intersection(_BILLING_INTENT_TERMS)
     ):
         return "billing"
+
+    if (
+        "appointment" in categories
+        and category != "emergency"
+        and request_terms.intersection(_APPOINTMENT_CHANGE_TERMS)
+    ):
+        return "appointment"
 
     return category if category in categories else "unknown"

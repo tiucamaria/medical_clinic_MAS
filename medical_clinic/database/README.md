@@ -10,6 +10,13 @@ collects the patient's full name, phone number, and selected slot before using
 [`appointment_service.py`](../services/appointment_service.py) to create or
 reuse the patient record and insert the appointment in one transaction. The
 database constraints remain authoritative for date, doctor, and slot validity.
+For cancellations, the agent matches a future appointment by patient name,
+date, time, and medical specialization; no appointment ID is required. After
+the patient confirms the displayed appointment, only the matching row in
+`appointments` is deleted, so the patient record remains in `patients`.
+The `appointments.hour` column stores the appointment time explicitly; the
+initializer backfills it from `doctor_schedule` for existing rows, and the
+database trigger enforces that it matches the selected schedule slot.
 
 ## Configure and initialize
 
