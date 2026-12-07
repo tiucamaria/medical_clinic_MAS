@@ -6,7 +6,7 @@ from agents.agent_result import (
     parse_agent_result,
     unsupported_result,
 )
-from rag import retrieve_context
+from agents.rag import retrieve_context
 
 MODEL = "gemma4:latest"
 

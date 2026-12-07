@@ -1,10 +1,17 @@
+import logging
+
 from agents.agent_result import unsupported_result
 from agents.billing_agent import billing_agent
 from agents.escalation_agent import escalation_agent
 from agents.medical_info_agent import medical_info_agent
 from agents.scheduling_agent import scheduling_agent
 from agents.triage_agent import triage_agent
+from services.emergency_notification import (
+    EmergencyNotificationError,
+    send_emergency_alert,
+)
 
+logger = logging.getLogger(__name__)
 
 SPECIALIST_CATEGORIES = (
     "appointment",
@@ -18,7 +25,7 @@ NO_DATA_ANSWER = (
 )
 
 
-def run_agent_workflow(text, conversation_context=""):
+def run_agent_workflow(text, conversation_context="", patient_id=None):
     attempted_categories = []
     previous_failure = ""
 
@@ -35,6 +42,10 @@ def run_agent_workflow(text, conversation_context=""):
         )
 
         if category == "emergency" and not attempted_categories:
+            try:
+                send_emergency_alert(text)
+            except EmergencyNotificationError:
+                logger.exception("Failed to notify clinic staff by email")
             return escalation_agent(text, conversation_context), ["emergency"]
 
         if category not in SPECIALIST_CATEGORIES:
@@ -57,6 +68,7 @@ def run_agent_workflow(text, conversation_context=""):
             result = scheduling_agent(
                 text,
                 conversation_context,
+                patient_id,
             )
         elif category == "medical_info":
             result = medical_info_agent(text, conversation_context)

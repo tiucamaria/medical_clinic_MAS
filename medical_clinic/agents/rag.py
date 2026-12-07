@@ -4,7 +4,7 @@ import chromadb
 from sentence_transformers import SentenceTransformer
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DOCUMENTS_PATH = PROJECT_ROOT / "medical_docs"
 CHROMA_PATH = PROJECT_ROOT / "chroma_db"
 SUPPORTED_EXTENSIONS = {".md", ".txt"}

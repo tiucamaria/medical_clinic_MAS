@@ -1,4 +1,4 @@
-from rag import load_documents
+from agents.rag import load_documents
 
 document_count = load_documents()
 

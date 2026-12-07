@@ -1,10 +1,15 @@
 
+from datetime import date, timedelta
+
 import streamlit as st
 
 from agents.orchestrator import run_agent_workflow
 from database.appointments import (
     book_appointment,
+    cancel_appointment,
     get_available_appointment_slots,
+    get_patient_appointments,
+    reschedule_appointment,
 )
 from services.conversation_memory import get_conversation_context
 from services.patient_service import find_patient
@@ -22,9 +27,17 @@ def _format_appointment_slot(slot):
     )
 
 
+def _format_patient_appointment(appointment):
+    return (
+        f"{appointment[5]:%A, %d %B %Y at %H:%M} — "
+        f"Dr. {appointment[1]} {appointment[2]} — {appointment[4]}"
+    )
+
+
 def _clear_booking_state():
     st.session_state.available_appointment_slots = []
     st.session_state.pending_appointment = None
+    st.session_state.requested_appointment_time = None
     st.session_state.slot_notice = None
     st.session_state.slot_options_version += 1
 
@@ -58,11 +71,17 @@ if "available_appointment_slots" not in st.session_state:
 if "pending_appointment" not in st.session_state:
     st.session_state.pending_appointment = None
 
+if "requested_appointment_time" not in st.session_state:
+    st.session_state.requested_appointment_time = None
+
 if "slot_notice" not in st.session_state:
     st.session_state.slot_notice = None
 
 if "slot_options_version" not in st.session_state:
     st.session_state.slot_options_version = 0
+
+if "appointment_notice" not in st.session_state:
+    st.session_state.appointment_notice = None
 
 # -------------------------
 # PATIENT IDENTIFICATION
@@ -107,6 +126,7 @@ if patient_search.strip():
 
             st.session_state.current_patient_id = patient_id
             st.session_state.messages = []
+            st.session_state.appointment_notice = None
             _clear_booking_state()
 
     else:
@@ -116,10 +136,154 @@ if patient_search.strip():
         # Hide any previously selected patient's conversation
         st.session_state.current_patient_id = None
         st.session_state.messages = []
+        st.session_state.appointment_notice = None
         _clear_booking_state()
 
 if selected_patient is None:
+    st.session_state.appointment_notice = None
     _clear_booking_state()
+
+# -------------------------
+# APPOINTMENT MANAGEMENT
+# -------------------------
+
+if selected_patient is not None:
+    st.divider()
+    if st.session_state.appointment_notice:
+        notice_type, notice_text = st.session_state.appointment_notice
+        if notice_type == "success":
+            st.success(notice_text)
+        else:
+            st.warning(notice_text)
+        st.session_state.appointment_notice = None
+
+    with st.expander("Manage appointments", expanded=False):
+        appointments = get_patient_appointments(
+            st.session_state.current_patient_id,
+            upcoming_only=True,
+        )
+
+        if not appointments:
+            st.info("You have no upcoming appointments to manage.")
+        else:
+            appointment_options = {
+                (
+                    f"{_format_patient_appointment(appointment)} "
+                    f"(#{str(appointment[0])[-8:]})"
+                ): appointment
+                for appointment in appointments
+            }
+            selected_appointment_label = st.selectbox(
+                "Choose an upcoming appointment",
+                options=list(appointment_options),
+                key=f"manage_appointment_{st.session_state.current_patient_id}",
+            )
+            selected_appointment = appointment_options[
+                selected_appointment_label
+            ]
+            appointment_id = selected_appointment[0]
+
+            with st.form(key=f"cancel_appointment_{appointment_id}"):
+                confirm_cancellation = st.checkbox(
+                    "I confirm that I want to cancel this appointment."
+                )
+                cancel_submitted = st.form_submit_button("Cancel appointment")
+
+            if cancel_submitted:
+                if not confirm_cancellation:
+                    st.warning("Please confirm before cancelling.")
+                elif cancel_appointment(
+                    appointment_id,
+                    st.session_state.current_patient_id,
+                ):
+                    st.session_state.appointment_notice = (
+                        "success",
+                        "Your appointment has been cancelled.",
+                    )
+                    st.rerun()
+                else:
+                    st.session_state.appointment_notice = (
+                        "warning",
+                        "This appointment can no longer be cancelled.",
+                    )
+                    st.rerun()
+
+            st.markdown("#### Reschedule")
+            reschedule_date = st.date_input(
+                "Choose a new date",
+                value=date.today() + timedelta(days=1),
+                min_value=date.today(),
+                key=f"reschedule_date_{appointment_id}",
+            )
+            available_reschedule_slots = get_available_appointment_slots(
+                service_id=selected_appointment[11],
+                appointment_date=reschedule_date,
+                doctor_id=selected_appointment[10],
+                exclude_appointment_id=appointment_id,
+            )
+            available_reschedule_slots = [
+                slot
+                for slot in available_reschedule_slots
+                if slot["start_at"] != selected_appointment[5]
+            ]
+
+            if available_reschedule_slots:
+                with st.form(
+                    key=(
+                        f"reschedule_appointment_{appointment_id}_"
+                        f"{reschedule_date.isoformat()}"
+                    )
+                ):
+                    selected_reschedule_slot = st.selectbox(
+                        "Choose a new appointment time",
+                        options=range(len(available_reschedule_slots)),
+                        index=None,
+                        format_func=lambda index: _format_appointment_slot(
+                            available_reschedule_slots[index]
+                        ),
+                        placeholder="Select an available time",
+                    )
+                    reschedule_submitted = st.form_submit_button(
+                        "Confirm new time"
+                    )
+
+                if reschedule_submitted:
+                    if selected_reschedule_slot is None:
+                        st.warning("Please choose an available time.")
+                    else:
+                        new_slot = available_reschedule_slots[
+                            selected_reschedule_slot
+                        ]
+                        try:
+                            rescheduled = reschedule_appointment(
+                                appointment_id,
+                                st.session_state.current_patient_id,
+                                new_slot["start_at"],
+                                new_slot["end_at"],
+                            )
+                        except ValueError as error:
+                            st.session_state.appointment_notice = (
+                                "warning",
+                                str(error),
+                            )
+                        else:
+                            if rescheduled:
+                                st.session_state.appointment_notice = (
+                                    "success",
+                                    "Your appointment has been rescheduled.",
+                                )
+                            else:
+                                st.session_state.appointment_notice = (
+                                    "warning",
+                                    "That appointment or time is no longer "
+                                    "available. Please choose another time.",
+                                )
+                        st.rerun()
+            else:
+                st.info(
+                    "No available times for this doctor and service on "
+                    f"{reschedule_date:%A, %d %B %Y}. Choose another date."
+                )
 
 # -------------------------
 # CHAT INTERFACE
@@ -178,11 +342,15 @@ if selected_patient is not None:
                     agent_result, attempted_agents = run_agent_workflow(
                         prompt,
                         conversation_context,
+                        st.session_state.current_patient_id,
                     )
                     response = agent_result["answer"]
                     category = " -> ".join(attempted_agents) or "no_answer"
                     st.session_state.available_appointment_slots = (
                         agent_result.get("available_slots", [])
+                    )
+                    st.session_state.requested_appointment_time = (
+                        agent_result.get("requested_time")
                     )
 
                 st.markdown(response)
@@ -208,32 +376,84 @@ if selected_patient is not None:
     available_slots = st.session_state.available_appointment_slots
     if available_slots:
         st.divider()
-        st.subheader("Available appointment slots")
-        selected_slot_index = st.selectbox(
-            "Choose a slot",
-            options=range(len(available_slots)),
-            index=None,
-            format_func=lambda index: _format_appointment_slot(
-                available_slots[index]
-            ),
-            key=f"appointment_slot_{st.session_state.slot_options_version}",
-            placeholder="Select an available time",
-        )
+        requested_time = st.session_state.requested_appointment_time
+        matching_requested_slots = [
+            slot
+            for slot in available_slots
+            if requested_time is not None
+            and slot["start_at"].strftime("%H:%M") == requested_time
+        ]
+        requested_time_available = bool(matching_requested_slots)
 
-        if selected_slot_index is None:
+        if requested_time_available:
+            st.subheader("Confirm requested appointment")
+            booking_options = matching_requested_slots
+            if len(booking_options) == 1:
+                selected_slot_index = 0
+            else:
+                selected_slot_index = st.selectbox(
+                    "Choose a doctor for this time",
+                    options=range(len(booking_options)),
+                    index=None,
+                    format_func=lambda index: _format_appointment_slot(
+                        booking_options[index]
+                    ),
+                    key=f"appointment_slot_{st.session_state.slot_options_version}",
+                    placeholder="Select a doctor",
+                )
+        else:
+            booking_options = available_slots
+            if requested_time is not None:
+                st.warning(
+                    f"No appointment is available at {requested_time}. "
+                    "Choose one of these other available times."
+                )
+                st.subheader("Other available appointment slots")
+            else:
+                st.subheader("Available appointment slots")
+
+            selected_slot_index = st.selectbox(
+                "Choose a slot",
+                options=range(len(booking_options)),
+                index=None,
+                format_func=lambda index: _format_appointment_slot(
+                    booking_options[index]
+                ),
+                key=f"appointment_slot_{st.session_state.slot_options_version}",
+                placeholder="Select an available time",
+            )
+
+        selected_slot = (
+            booking_options[selected_slot_index]
+            if selected_slot_index is not None
+            else None
+        )
+        if selected_slot is None:
             st.session_state.pending_appointment = None
         else:
-            selected_slot = available_slots[selected_slot_index]
             st.session_state.pending_appointment = selected_slot
             st.markdown(
                 f"**Selected:** {_format_appointment_slot(selected_slot)}"
             )
-            with st.form(
-                key=f"submit_appointment_{st.session_state.slot_options_version}"
-            ):
-                submitted = st.form_submit_button("Book appointment")
 
-            if submitted:
+        with st.form(
+            key=f"submit_appointment_{st.session_state.slot_options_version}"
+        ):
+            button_label = (
+                "Confirm requested appointment"
+                if requested_time_available
+                else (
+                    "Book selected alternative"
+                    if requested_time is not None
+                    else "Book appointment"
+                )
+            )
+            submitted = st.form_submit_button(button_label)
+
+        if submitted:
+            if selected_slot is None:
+                st.warning("Please select an available appointment time.")
+            else:
                 try:
                     appointment_id = book_appointment(
                         patient_id=st.session_state.current_patient_id,

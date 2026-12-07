@@ -179,14 +179,16 @@ def book_appointment(
 def get_available_appointment_slots(
     service_id,
     appointment_date,
-    doctor_id=None
+    doctor_id=None,
+    exclude_appointment_id=None
 ):
     query = """
         WITH request AS (
             SELECT
                 %s::uuid AS service_id,
                 %s::date AS appointment_date,
-                %s::uuid AS doctor_id
+                %s::uuid AS doctor_id,
+                %s::uuid AS exclude_appointment_id
         ),
         service AS (
             SELECT
@@ -304,6 +306,10 @@ def get_available_appointment_slots(
               SELECT 1
               FROM appointments a
               WHERE a.doctor_id = slot.doctor_id
+                AND (
+                    r.exclude_appointment_id IS NULL
+                    OR a.appointment_id <> r.exclude_appointment_id
+                )
                 AND a.status IN ('scheduled', 'confirmed', 'checked_in')
                 AND tstzrange(a.start_at, a.end_at, '[)')
                     && tstzrange(
@@ -333,7 +339,15 @@ def get_available_appointment_slots(
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(query, (service_id, appointment_date, doctor_id))
+            cur.execute(
+                query,
+                (
+                    service_id,
+                    appointment_date,
+                    doctor_id,
+                    exclude_appointment_id,
+                )
+            )
             return [
                 {
                     "doctor_id": row[0],
@@ -384,7 +398,16 @@ def get_appointment_by_id(appointment_id):
             return cur.fetchone()
 
 
-def get_patient_appointments(patient_id):
+def get_patient_appointments(patient_id, upcoming_only=False):
+    upcoming_filter = (
+        """
+        AND a.start_at > CURRENT_TIMESTAMP
+        AND a.status IN ('scheduled', 'confirmed')
+        """
+        if upcoming_only
+        else ""
+    )
+    order_by = "a.start_at ASC" if upcoming_only else "a.start_at DESC"
     query = """
         SELECT
             a.appointment_id,
@@ -396,15 +419,21 @@ def get_patient_appointments(patient_id):
             a.end_at,
             a.status,
             a.price_at_booking,
-            a.notes
+            a.notes,
+            a.doctor_id,
+            a.service_id
         FROM appointments a
         JOIN doctors d ON d.doctor_id = a.doctor_id
         JOIN services s ON s.service_id = a.service_id
         JOIN specialties specialty
             ON specialty.specialty_id = s.specialty_id
         WHERE a.patient_id = %s
-        ORDER BY a.start_at DESC;
-    """
+        {upcoming_filter}
+        ORDER BY {order_by};
+    """.format(
+        upcoming_filter=upcoming_filter,
+        order_by=order_by,
+    )
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -492,12 +521,26 @@ def update_appointment_status(appointment_id, status):
             return cur.fetchone() is not None
 
 
-def cancel_appointment(appointment_id):
-    return update_appointment_status(appointment_id, "cancelled")
+def cancel_appointment(appointment_id, patient_id):
+    query = """
+        UPDATE appointments
+        SET status = 'cancelled'
+        WHERE appointment_id = %s
+          AND patient_id = %s
+          AND start_at > CURRENT_TIMESTAMP
+          AND status IN ('scheduled', 'confirmed')
+        RETURNING appointment_id;
+    """
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (appointment_id, patient_id))
+            return cur.fetchone() is not None
 
 
 def reschedule_appointment(
     appointment_id,
+    patient_id,
     new_start_at,
     new_end_at
 ):
@@ -508,9 +551,13 @@ def reschedule_appointment(
                     """
                     SELECT doctor_id, service_id
                     FROM appointments
-                    WHERE appointment_id = %s;
+                    WHERE appointment_id = %s
+                      AND patient_id = %s
+                      AND start_at > CURRENT_TIMESTAMP
+                      AND status IN ('scheduled', 'confirmed')
+                    FOR UPDATE;
                     """,
-                    (appointment_id,)
+                    (appointment_id, patient_id)
                 )
                 appointment = cur.fetchone()
                 if appointment is None:
@@ -532,12 +579,16 @@ def reschedule_appointment(
                         end_at = %s,
                         status = 'scheduled'
                     WHERE appointment_id = %s
+                      AND patient_id = %s
+                      AND start_at > CURRENT_TIMESTAMP
+                      AND status IN ('scheduled', 'confirmed')
                     RETURNING appointment_id;
                     """,
                     (
                         new_start_at,
                         new_end_at,
-                        appointment_id
+                        appointment_id,
+                        patient_id,
                     )
                 )
                 return cur.fetchone() is not None
