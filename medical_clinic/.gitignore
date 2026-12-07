@@ -1,17 +1,19 @@
-# Environment and secrets
 .env
 .env.*
 !.env.example
 
 # Python virtual environments and caches
-.venv/
-venv/
 __pycache__/
 *.py[cod]
 *$py.class
-.pytest_cache/
+.venv/
+venv/
+env/
 .mypy_cache/
 .ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Local databases and generated data
 chroma_db/
