@@ -23,6 +23,11 @@ class AppRoutingTests(unittest.TestCase):
         response = " ".join(message.value for message in app.markdown)
         self.assertIn("Contact local emergency services immediately", response)
         self.assertFalse(app.exception)
+        traces = app.session_state["flow_traces"]
+        self.assertEqual(len(traces), 1)
+        self.assertTrue(
+            any(event.name == "Final response" for event in traces[0].trace.events)
+        )
 
 
 if __name__ == "__main__":

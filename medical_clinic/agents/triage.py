@@ -3,6 +3,8 @@ import unicodedata
 
 import ollama
 
+from flow_trace import FlowTrace, traced_call
+
 MODEL = "gemma4:latest"
 
 _BILLING_INTENT_TERMS = {
@@ -57,6 +59,7 @@ def triage_agent(
     suggested_category=None,
     handoff_reason=None,
     conversation_context="",
+    trace: FlowTrace | None = None,
 ):
     normalized_text = unicodedata.normalize("NFKD", text.casefold())
     normalized_text = "".join(
@@ -105,9 +108,14 @@ Text:
 {text}
 """
 
-    res = ollama.chat(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}]
+    res = traced_call(
+        trace,
+        "Ollama chat (triage)",
+        {"model": MODEL, "prompt": prompt},
+        lambda: ollama.chat(
+            model=MODEL,
+            messages=[{"role": "user", "content": prompt}],
+        ),
     )
 
     category = res["message"]["content"].strip().lower()

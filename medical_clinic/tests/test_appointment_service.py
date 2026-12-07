@@ -19,6 +19,7 @@ from services.appointment_service import (  # noqa: E402
     find_appointments_for_cancellation,
     get_available_slots,
 )
+from flow_trace import FlowTrace  # noqa: E402
 
 
 def make_connection():
@@ -53,6 +54,26 @@ class AppointmentServiceTests(unittest.TestCase):
         self.assertIn("FROM doctor_schedule", connection.execute.call_args.args[0])
         self.assertIn("NOT EXISTS", connection.execute.call_args.args[0])
         self.assertEqual(connection.execute.call_args.args[1], (10, 20))
+
+    def test_records_database_availability_query_in_flow_trace(self) -> None:
+        connection = make_connection()
+        connection.execute.return_value.fetchall.return_value = []
+        trace = FlowTrace("find slots")
+
+        with patch(
+            "services.appointment_service.connect_to_database",
+            return_value=connection,
+        ):
+            self.assertEqual(get_available_slots(trace=trace), [])
+
+        tool_events = [event for event in trace.events if event.kind == "tool"]
+        self.assertEqual(len(tool_events), 1)
+        self.assertEqual(
+            tool_events[0].name,
+            "PostgreSQL query (available appointment slots)",
+        )
+        self.assertIn("FROM doctor_schedule", tool_events[0].input)
+        self.assertEqual(tool_events[0].status, "completed")
 
     def test_creates_patient_and_appointment_in_one_transaction(self) -> None:
         connection = make_connection()

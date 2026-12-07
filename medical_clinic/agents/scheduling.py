@@ -17,6 +17,7 @@ from services.appointment_service import (
 )
 from .config import MODEL
 from .result import AgentResult
+from flow_trace import FlowTrace, traced_call
 
 _HANDOFF_CATEGORIES = {"medical_info", "billing", "emergency"}
 _LOGGER = logging.getLogger(__name__)
@@ -163,7 +164,9 @@ def scheduling_agent(
     text: str,
     *,
     conversation_context: str = "",
+    trace: FlowTrace | None = None,
 ) -> AgentResult:
+    trace_options = {"trace": trace} if trace is not None else {}
     pending_cancellation = _pending_cancellation(text, conversation_context)
     if pending_cancellation is not None:
         patient_name, doctor_name, specialization, appointment_date, appointment_time = (
@@ -176,6 +179,7 @@ def scheduling_agent(
                 time.fromisoformat(appointment_time),
                 specialization,
                 doctor_name,
+                **trace_options,
             )
         except AppointmentNotFound:
             return AgentResult(
@@ -206,7 +210,7 @@ def scheduling_agent(
             ),
         )
 
-    slots = get_available_slots()
+    slots = get_available_slots(**trace_options)
     prompt = f"""
 You are the clinic's appointment scheduling assistant.
 
@@ -250,11 +254,21 @@ Available database slots:
 {_format_slots(slots)}
 """
 
-    response = ollama.chat(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        format=_SCHEDULING_SCHEMA,
-        think=False,
+    response = traced_call(
+        trace,
+        "Ollama chat (appointment scheduling)",
+        {
+            "model": MODEL,
+            "prompt": prompt,
+            "format": _SCHEDULING_SCHEMA,
+            "think": False,
+        },
+        lambda: ollama.chat(
+            model=MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            format=_SCHEDULING_SCHEMA,
+            think=False,
+        ),
     )
     content = response["message"]["content"]
     if not isinstance(content, str) or not content.strip():
@@ -343,6 +357,7 @@ Available database slots:
                 selected_time,
                 specialization,
                 doctor_name,
+                **trace_options,
             )
         except ValueError:
             return AgentResult(
@@ -460,6 +475,7 @@ Available database slots:
             doctor_name,
             selected_date,
             selected_time,
+            **trace_options,
         )
     except InvalidAppointmentDetails as error:
         return AgentResult(status="answered", response=str(error))
@@ -469,7 +485,7 @@ Available database slots:
             response=(
                 "That doctor, date, and time are not available. Please choose "
                 "another option:\n\n"
-                f"{_format_slots(get_available_slots())}"
+                f"{_format_slots(get_available_slots(**trace_options))}"
             ),
         )
 

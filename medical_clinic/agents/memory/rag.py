@@ -2,7 +2,10 @@ import chromadb
 from sentence_transformers import SentenceTransformer
 import os
 
-embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+from flow_trace import FlowTrace, traced_call
+
+_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+embedding_model = SentenceTransformer(_EMBEDDING_MODEL)
 
 client = chromadb.PersistentClient(path="./chroma_db")
 
@@ -34,13 +37,28 @@ def load_documents():
         )
 
 
-def retrieve_context(query):
+def retrieve_context(
+    query: str,
+    *,
+    trace: FlowTrace | None = None,
+) -> str:
 
-    embedding = embedding_model.encode(query).tolist()
+    embedding = traced_call(
+        trace,
+        "SentenceTransformer.encode (RAG)",
+        {"model": _EMBEDDING_MODEL, "query": query},
+        lambda: embedding_model.encode(query).tolist(),
+        summarize=lambda vector: {"dimensions": len(vector)},
+    )
 
-    results = collection.query(
-        query_embeddings=[embedding],
-        n_results=2
+    results = traced_call(
+        trace,
+        "ChromaDB collection.query",
+        {"collection": "medical_knowledge", "n_results": 2},
+        lambda: collection.query(
+            query_embeddings=[embedding],
+            n_results=2,
+        ),
     )
 
     docs = results["documents"][0]

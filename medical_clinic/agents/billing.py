@@ -4,10 +4,18 @@ from services.procedure_price_service import get_procedure_prices
 
 from .config import MODEL
 from .result import AGENT_RESULT_SCHEMA, AgentResult, parse_agent_result
+from flow_trace import FlowTrace, traced_call
 
 
-def billing_agent(text: str) -> AgentResult:
-    procedure_prices = get_procedure_prices()
+def billing_agent(
+    text: str,
+    *,
+    trace: FlowTrace | None = None,
+) -> AgentResult:
+    if trace is None:
+        procedure_prices = get_procedure_prices()
+    else:
+        procedure_prices = get_procedure_prices(trace=trace)
     if procedure_prices:
         procedure_context = "\n".join(
             f"- Procedure: {record.procedure_name}; "
@@ -51,9 +59,14 @@ User question:
 {text}
 """
 
-    response = ollama.chat(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        format=AGENT_RESULT_SCHEMA,
+    response = traced_call(
+        trace,
+        "Ollama chat (billing)",
+        {"model": MODEL, "prompt": prompt, "format": AGENT_RESULT_SCHEMA},
+        lambda: ollama.chat(
+            model=MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            format=AGENT_RESULT_SCHEMA,
+        ),
     )
     return parse_agent_result(response["message"]["content"])

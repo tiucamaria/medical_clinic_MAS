@@ -5,6 +5,7 @@ from typing import NamedTuple
 import psycopg
 
 from database.connection import connect_to_database
+from flow_trace import FlowTrace, traced_call
 
 
 class AvailableSlot(NamedTuple):
@@ -41,6 +42,31 @@ class AmbiguousAppointment(Exception):
 
 class InvalidAppointmentDetails(Exception):
     pass
+
+
+def _execute(
+    connection,
+    name: str,
+    statement: str,
+    parameters=(),
+    *,
+    trace: FlowTrace | None = None,
+    fetch: str = "none",
+):
+    def operation():
+        cursor = connection.execute(statement, parameters)
+        if fetch == "one":
+            return cursor.fetchone()
+        if fetch == "all":
+            return cursor.fetchall()
+        return {"rowcount": cursor.rowcount}
+
+    return traced_call(
+        trace,
+        name,
+        {"sql": statement.strip(), "parameters": parameters},
+        operation,
+    )
 
 
 _CANCELLATION_MATCH_QUERY = """
@@ -161,17 +187,26 @@ WHERE lower(doctor.full_name) = lower(%s)
 """
 
 
-def get_available_slots(days_ahead: int = 30, limit: int = 100) -> list[AvailableSlot]:
+def get_available_slots(
+    days_ahead: int = 30,
+    limit: int = 100,
+    *,
+    trace: FlowTrace | None = None,
+) -> list[AvailableSlot]:
     if days_ahead < 0:
         raise ValueError("days_ahead must not be negative.")
     if limit < 1:
         raise ValueError("limit must be positive.")
 
     with connect_to_database() as connection:
-        rows = connection.execute(
+        rows = _execute(
+            connection,
+            "PostgreSQL query (available appointment slots)",
             _AVAILABLE_SLOTS_QUERY,
             (days_ahead, limit),
-        ).fetchall()
+            trace=trace,
+            fetch="all",
+        )
     return [AvailableSlot(*row) for row in rows]
 
 
@@ -214,6 +249,8 @@ def find_appointments_for_cancellation(
     appointment_time: time,
     specialization: str,
     doctor_name: str = "",
+    *,
+    trace: FlowTrace | None = None,
 ) -> list[AppointmentConfirmation]:
     patient_name, specialization, doctor_name = _validate_cancellation_details(
         patient_name,
@@ -223,7 +260,9 @@ def find_appointments_for_cancellation(
         doctor_name,
     )
     with connect_to_database() as connection:
-        rows = connection.execute(
+        rows = _execute(
+            connection,
+            "PostgreSQL query (match appointment for cancellation)",
             _CANCELLATION_MATCH_QUERY,
             (
                 patient_name,
@@ -233,7 +272,9 @@ def find_appointments_for_cancellation(
                 doctor_name,
                 doctor_name,
             ),
-        ).fetchall()
+            trace=trace,
+            fetch="all",
+        )
     return [AppointmentConfirmation(*row[:6]) for row in rows]
 
 
@@ -243,6 +284,8 @@ def cancel_appointment(
     appointment_time: time,
     specialization: str,
     doctor_name: str = "",
+    *,
+    trace: FlowTrace | None = None,
 ) -> AppointmentConfirmation:
     patient_name, specialization, doctor_name = _validate_cancellation_details(
         patient_name,
@@ -252,7 +295,9 @@ def cancel_appointment(
         doctor_name,
     )
     with connect_to_database() as connection:
-        rows = connection.execute(
+        rows = _execute(
+            connection,
+            "PostgreSQL query (lock appointment for cancellation)",
             _CANCELLATION_MATCH_QUERY.replace(
                 "LIMIT 2",
                 "FOR UPDATE OF appointment, patient\nLIMIT 2",
@@ -265,7 +310,9 @@ def cancel_appointment(
                 doctor_name,
                 doctor_name,
             ),
-        ).fetchall()
+            trace=trace,
+            fetch="all",
+        )
         matches = [AppointmentConfirmation(*row[:6]) for row in rows]
         if not matches:
             raise AppointmentNotFound
@@ -273,11 +320,16 @@ def cancel_appointment(
             raise AmbiguousAppointment(matches)
 
         row = rows[0]
-        connection.execute(
+        _execute(
+            connection,
+            "PostgreSQL transaction lock (appointment slot)",
             "SELECT pg_advisory_xact_lock(hashtext(%s))",
             (_appointment_slot_lock_key(row[6], appointment_date),),
+            trace=trace,
         )
-        deleted = connection.execute(
+        deleted = _execute(
+            connection,
+            "PostgreSQL delete (appointment only)",
             """
             DELETE FROM appointments
             WHERE id_appointment = %s
@@ -285,7 +337,9 @@ def cancel_appointment(
             RETURNING id_appointment
             """,
             (row[0], row[7]),
-        ).fetchone()
+            trace=trace,
+            fetch="one",
+        )
         if deleted is None:
             raise AppointmentNotFound
 
@@ -298,6 +352,8 @@ def book_appointment(
     doctor_name: str,
     appointment_date: date,
     appointment_time: time,
+    *,
+    trace: FlowTrace | None = None,
 ) -> AppointmentConfirmation:
     if (
         not isinstance(patient_name, str)
@@ -327,7 +383,9 @@ def book_appointment(
 
     try:
         with connect_to_database() as connection:
-            slot = connection.execute(
+            slot = _execute(
+                connection,
+                "PostgreSQL query (schedule matching requested booking)",
                 _SCHEDULE_BY_PREFERENCE_QUERY,
                 (
                     doctor_name,
@@ -336,21 +394,31 @@ def book_appointment(
                     appointment_date,
                     appointment_date,
                 ),
-            ).fetchone()
+                trace=trace,
+                fetch="one",
+            )
             if slot is None:
                 raise AppointmentSlotUnavailable
 
             schedule_id, doctor_id, doctor_name, specialization, start_time = slot
-            connection.execute(
+            _execute(
+                connection,
+                "PostgreSQL transaction lock (appointment slot)",
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (_appointment_slot_lock_key(schedule_id, appointment_date),),
+                trace=trace,
             )
             patient_key = f"patient:{normalized_phone}:{patient_name.casefold()}"
-            connection.execute(
+            _execute(
+                connection,
+                "PostgreSQL transaction lock (patient)",
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (patient_key,),
+                trace=trace,
             )
-            patient = connection.execute(
+            patient = _execute(
+                connection,
+                "PostgreSQL query (find existing patient)",
                 """
                 SELECT id_patient
                 FROM patients
@@ -360,9 +428,13 @@ def book_appointment(
                 LIMIT 1
                 """,
                 (normalized_phone, patient_name),
-            ).fetchone()
+                trace=trace,
+                fetch="one",
+            )
             if patient is not None:
-                existing_appointment = connection.execute(
+                existing_appointment = _execute(
+                    connection,
+                    "PostgreSQL query (check existing appointment)",
                     """
                     SELECT
                         appointment.id_appointment,
@@ -388,11 +460,15 @@ def book_appointment(
                       )
                     """,
                     (patient[0], schedule_id, appointment_date),
-                ).fetchone()
+                    trace=trace,
+                    fetch="one",
+                )
                 if existing_appointment is not None:
                     return AppointmentConfirmation(*existing_appointment)
 
-            slot = connection.execute(
+            slot = _execute(
+                connection,
+                "PostgreSQL query (recheck appointment availability)",
                 _AVAILABLE_SLOT_QUERY,
                 (
                     schedule_id,
@@ -401,23 +477,31 @@ def book_appointment(
                     appointment_date,
                     appointment_date,
                 ),
-            ).fetchone()
+                trace=trace,
+                fetch="one",
+            )
             if slot is None:
                 raise AppointmentSlotUnavailable
 
             if patient is None:
-                patient = connection.execute(
+                patient = _execute(
+                    connection,
+                    "PostgreSQL insert (create patient)",
                     """
                     INSERT INTO patients (full_name, phone)
                     VALUES (%s, %s)
                     RETURNING id_patient
                     """,
                     (patient_name, normalized_phone),
-                ).fetchone()
+                    trace=trace,
+                    fetch="one",
+                )
                 if patient is None:
                     raise RuntimeError("The patient record could not be created.")
 
-            appointment = connection.execute(
+            appointment = _execute(
+                connection,
+                "PostgreSQL insert (create appointment)",
                 """
                 INSERT INTO appointments (
                     id_patient,
@@ -430,7 +514,9 @@ def book_appointment(
                 RETURNING id_appointment
                 """,
                 (patient[0], doctor_id, schedule_id, appointment_date, start_time),
-            ).fetchone()
+                trace=trace,
+                fetch="one",
+            )
             if appointment is None:
                 raise AppointmentSlotUnavailable
 

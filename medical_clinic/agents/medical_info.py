@@ -4,6 +4,7 @@ import ollama
 from .memory.rag import retrieve_context
 from .config import MODEL
 from .result import AGENT_RESULT_SCHEMA, AgentResult, parse_agent_result
+from flow_trace import FlowTrace, traced_call
 
 
 _NO_INFORMATION_RESPONSE = (
@@ -12,8 +13,15 @@ _NO_INFORMATION_RESPONSE = (
 )
 
 
-def medical_info_agent(text: str) -> AgentResult:
-    context = retrieve_context(text)
+def medical_info_agent(
+    text: str,
+    *,
+    trace: FlowTrace | None = None,
+) -> AgentResult:
+    if trace is None:
+        context = retrieve_context(text)
+    else:
+        context = retrieve_context(text, trace=trace)
 
     prompt = f"""
 You are the clinic's medical information assistant.
@@ -37,10 +45,15 @@ Patient question:
 {text}
 """
 
-    response = ollama.chat(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        format=AGENT_RESULT_SCHEMA,
+    response = traced_call(
+        trace,
+        "Ollama chat (medical information)",
+        {"model": MODEL, "prompt": prompt, "format": AGENT_RESULT_SCHEMA},
+        lambda: ollama.chat(
+            model=MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            format=AGENT_RESULT_SCHEMA,
+        ),
     )
 
     return parse_agent_result(response["message"]["content"])
