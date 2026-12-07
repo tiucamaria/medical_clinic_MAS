@@ -52,7 +52,10 @@ if prompt:
 
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
-                response = handle_request(prompt)
+                response = handle_request(
+                    prompt,
+                    conversation_history=st.session_state.messages[-10:],
+                )
 
             st.markdown(response)
 

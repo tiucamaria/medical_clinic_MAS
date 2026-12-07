@@ -101,6 +101,54 @@ class RequestOrchestratorTests(unittest.TestCase):
 
         billing.assert_called_once()
 
+    def test_only_the_last_ten_messages_are_passed_as_context(self) -> None:
+        history = [
+            {"role": "user", "content": f"message {index}"}
+            for index in range(12)
+        ]
+        with (
+            patch("agents.triage.triage_agent", return_value="billing") as triage,
+            patch(
+                "agents.billing.billing_agent",
+                return_value=AgentResult(status="answered", response="Done."),
+            ),
+        ):
+            self.assertEqual(
+                handle_request("current request", conversation_history=history),
+                "Done.",
+            )
+
+        context = triage.call_args.kwargs["conversation_context"]
+        self.assertNotIn("message 1\n", context)
+        self.assertIn("message 2", context)
+        self.assertIn("message 11", context)
+
+    def test_scheduling_agent_receives_recent_conversation_context(self) -> None:
+        history = [
+            {"role": "assistant", "content": "Which date works for you?"},
+            {"role": "user", "content": "Tuesday morning."},
+        ]
+        with (
+            patch("agents.triage.triage_agent", return_value="appointment"),
+            patch(
+                "agents.scheduling.scheduling_agent",
+                return_value=AgentResult(
+                    status="answered",
+                    response="Please provide your full name.",
+                ),
+            ) as scheduling,
+        ):
+            response = handle_request(
+                "Tuesday morning.",
+                conversation_history=history,
+            )
+
+        self.assertEqual(response, "Please provide your full name.")
+        self.assertIn(
+            "assistant: Which date works for you?",
+            scheduling.call_args.kwargs["conversation_context"],
+        )
+
     def test_medical_info_agent_can_handoff_when_retrieval_is_empty(self) -> None:
         handoff = (
             '{"status":"handoff","category":"billing",'

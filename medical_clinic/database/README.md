@@ -5,6 +5,12 @@ migration framework. ChromaDB remains separate for vector search. This schema
 uses Psycopg 3 directly and creates exactly five application tables:
 `doctors`, `doctor_schedule`, `patients`, `appointments`, and `procedure_prices`.
 
+The scheduling agent reads future unbooked slots from `doctor_schedule`. It
+collects the patient's full name, phone number, and selected slot before using
+[`appointment_service.py`](../services/appointment_service.py) to create or
+reuse the patient record and insert the appointment in one transaction. The
+database constraints remain authoritative for date, doctor, and slot validity.
+
 ## Configure and initialize
 
 1. Install the project dependencies:

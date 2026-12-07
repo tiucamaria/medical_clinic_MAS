@@ -42,6 +42,7 @@ def triage_agent(
     excluded_categories=(),
     suggested_category=None,
     handoff_reason=None,
+    conversation_context="",
 ):
     normalized_text = unicodedata.normalize("NFKD", text.casefold())
     normalized_text = "".join(
@@ -75,11 +76,16 @@ Classify the request these remaining categories:
 Classify questions about clinic procedures, available services, and prices as
 billing, not medical_info. Classify emergency situations as emergency, even if
 the user also asks about a price.
+Use recent conversation context to classify short follow-up replies in an
+ongoing appointment flow as appointment requests.
 
 Return only category name.
 
 Do not select a category that is not listed above.
 {feedback}
+Recent conversation:
+{conversation_context or "No earlier messages."}
+
 Text:
 {text}
 """

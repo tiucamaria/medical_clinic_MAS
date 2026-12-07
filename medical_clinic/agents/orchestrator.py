@@ -1,3 +1,5 @@
+from typing import Mapping, Sequence
+
 from . import billing, medical_info, scheduling, triage
 from .result import AgentResult
 
@@ -14,9 +16,26 @@ UNROUTED_RESPONSE = (
 )
 
 
-def handle_request(text: str) -> str:
+def _format_recent_messages(messages: Sequence[Mapping[str, str]]) -> str:
+    return "\n".join(
+        f"{message.get('role')}: {message.get('content')}"
+        for message in messages[-10:]
+        if message.get("role") in {"user", "assistant"}
+        and isinstance(message.get("content"), str)
+    )
+
+
+def handle_request(
+    text: str,
+    *,
+    conversation_history: Sequence[Mapping[str, str]] = (),
+) -> str:
     attempted_categories = set()
-    category = triage.triage_agent(text)
+    conversation_context = _format_recent_messages(conversation_history)
+    category = triage.triage_agent(
+        text,
+        conversation_context=conversation_context,
+    )
 
     for attempt in range(MAX_SPECIALIST_ATTEMPTS):
         if category == "emergency":
@@ -31,7 +50,10 @@ def handle_request(text: str) -> str:
         if agent is None or category in attempted_categories:
             return UNROUTED_RESPONSE
 
-        result = agent(text)
+        if category == "appointment":
+            result = agent(text, conversation_context=conversation_context)
+        else:
+            result = agent(text)
         if not isinstance(result, AgentResult):
             raise TypeError(f"{category} agent must return an AgentResult.")
         if result.status == "answered":
@@ -48,6 +70,7 @@ def handle_request(text: str) -> str:
             excluded_categories=attempted_categories,
             suggested_category=result.category,
             handoff_reason=result.reason,
+            conversation_context=conversation_context,
         )
 
     return UNROUTED_RESPONSE
