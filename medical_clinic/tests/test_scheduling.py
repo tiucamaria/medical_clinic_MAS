@@ -136,6 +136,51 @@ class SchedulingAgentTests(unittest.TestCase):
         self.assertIn("Your appointment is booked", result.response)
         self.assertIn("Confirmation number: 22", result.response)
 
+    def test_explicit_iso_date_and_time_override_malformed_model_values(self) -> None:
+        response = {
+            "action": "book",
+            "response": "",
+            "category": "",
+            "reason": "",
+            "patient_name": "Tiuca Maria",
+            "phone": "0711111111",
+            "doctor_name": "Dr. Elena Ionescu",
+            "appointment_date": "December 10, 2026",
+            "appointment_time": "9:30 AM",
+            "specialization": "",
+        }
+        booking = AppointmentConfirmation(
+            23,
+            "Tiuca Maria",
+            "Dr. Elena Ionescu",
+            "Cardiologie",
+            date(2026, 12, 10),
+            time(9, 30),
+        )
+        with (
+            patch(
+                "agents.scheduling.ollama.chat",
+                return_value={"message": {"content": json.dumps(response)}},
+            ),
+            patch(
+                "agents.scheduling.book_appointment",
+                return_value=booking,
+            ) as book,
+        ):
+            result = scheduling_agent(
+                "Book 2026-12-10 at 09:30 with Dr. Elena Ionescu. "
+                "Patient: Tiuca Maria, phone: 0711111111"
+            )
+
+        book.assert_called_once_with(
+            "Tiuca Maria",
+            "0711111111",
+            "Dr. Elena Ionescu",
+            date(2026, 12, 10),
+            time(9, 30),
+        )
+        self.assertIn("Your appointment is booked", result.response)
+
     def test_rejects_a_slot_database_reports_unavailable(self) -> None:
         response = {
             "action": "book",

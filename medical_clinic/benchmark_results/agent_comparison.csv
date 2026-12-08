@@ -1,0 +1,11 @@
+scenario,architecture,passed,elapsed_ms,llm_calls,rag_queries,price_queries,slot_queries,booking_writes
+medical_information,multi_agent,True,0.133,2,1,0,0,0
+medical_information,single_agent,True,0.128,1,1,1,1,0
+billing_price,multi_agent,True,0.059,2,0,1,0,0
+billing_price,single_agent,True,0.052,1,1,1,1,0
+appointment_availability,multi_agent,True,0.061,2,0,0,1,0
+appointment_availability,single_agent,True,0.041,1,1,1,1,0
+appointment_booking,multi_agent,True,0.07,2,0,0,1,1
+appointment_booking,single_agent,True,0.052,1,1,1,1,1
+emergency,multi_agent,True,0.02,1,0,0,0,0
+emergency,single_agent,True,0.046,1,1,1,1,0

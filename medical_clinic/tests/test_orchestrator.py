@@ -16,6 +16,7 @@ from agents.orchestrator import (  # noqa: E402
 from agents.result import (  # noqa: E402
     AGENT_RESULT_SCHEMA,
     AgentResult,
+    InvalidAgentResponse,
     parse_agent_result,
 )
 
@@ -170,9 +171,15 @@ class RequestOrchestratorTests(unittest.TestCase):
         self.assertIn("including when no context was retrieved", prompt)
 
     def test_agent_result_rejects_an_invalid_status(self) -> None:
-        with self.assertRaisesRegex(ValueError, "invalid status"):
+        with self.assertRaisesRegex(InvalidAgentResponse, "invalid status"):
             parse_agent_result(
                 '{"status":"answer","response":"Try again.","category":"","reason":""}'
+            )
+
+    def test_agent_result_rejects_a_handoff_without_a_reason(self) -> None:
+        with self.assertRaisesRegex(InvalidAgentResponse, "must include a reason"):
+            parse_agent_result(
+                '{"status":"handoff","response":"","category":"billing","reason":""}'
             )
 
 

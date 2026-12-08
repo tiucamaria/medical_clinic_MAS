@@ -16,6 +16,9 @@ from services.appointment_service import (
     get_available_slots,
 )
 from .config import MODEL
+from .appointment_context import (
+    pending_cancellation_details as _pending_cancellation,
+)
 from .result import AgentResult
 from flow_trace import FlowTrace, traced_call
 
@@ -62,44 +65,6 @@ _SCHEDULING_SCHEMA = {
 }
 
 
-def _pending_cancellation(
-    text: str,
-    conversation_context: str,
-) -> tuple[str, str, str, str, str] | None:
-    if not re.fullmatch(r"\s*YES,\s*CANCEL\s*[.!]?\s*", text, re.IGNORECASE):
-        return None
-
-    current_message = f"user: {text}"
-    if conversation_context.endswith(current_message):
-        conversation_context = conversation_context[: -len(current_message)].rstrip()
-    if not conversation_context:
-        return None
-
-    messages = re.split(
-        r"(?m)(?=^(?:user|assistant): )",
-        conversation_context.strip(),
-    )
-    match = re.fullmatch(
-        r"assistant: Confirm cancellation of this appointment:\n"
-        r"Patient: (?P<patient_name>[^\r\n]+)\n"
-        r"Doctor: (?P<doctor_name>[^\r\n]+)\n"
-        r"Specialization: (?P<specialization>[^\r\n]+)\n"
-        r"Date: (?P<appointment_date>\d{4}-\d{2}-\d{2})\n"
-        r"Time: (?P<appointment_time>\d{2}:\d{2})\n"
-        r"Reply exactly: YES, CANCEL",
-        messages[-1].strip(),
-    )
-    if match is None:
-        return None
-    return (
-        match.group("patient_name"),
-        match.group("doctor_name"),
-        match.group("specialization"),
-        match.group("appointment_date"),
-        match.group("appointment_time"),
-    )
-
-
 def _format_slots(slots) -> str:
     if not slots:
         return "No available slots were found in the next 30 days."
@@ -110,6 +75,18 @@ def _format_slots(slots) -> str:
         f"at {slot.start_time.strftime('%H:%M')}"
         for slot in slots
     )
+
+
+def _explicit_iso_date_and_time(text: str) -> tuple[str, str] | None:
+    dates = re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", text)
+    times = re.findall(r"(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?!\d)", text)
+    if len(dates) != 1 or len(times) != 1:
+        return None
+    try:
+        date.fromisoformat(dates[0])
+    except ValueError:
+        return None
+    return dates[0], times[0]
 
 
 def _missing_details_response(
@@ -327,6 +304,9 @@ Available database slots:
             if isinstance(appointment_time, str)
             else ""
         )
+        explicit_datetime = _explicit_iso_date_and_time(text)
+        if explicit_datetime is not None:
+            appointment_date, appointment_time = explicit_datetime
         specialization = (
             specialization.strip()
             if isinstance(specialization, str)
@@ -436,6 +416,9 @@ Available database slots:
         if isinstance(appointment_time, str)
         else ""
     )
+    explicit_datetime = _explicit_iso_date_and_time(text)
+    if explicit_datetime is not None:
+        appointment_date, appointment_time = explicit_datetime
     if (
         not patient_name
         or not phone

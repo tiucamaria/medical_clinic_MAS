@@ -1,0 +1,118 @@
+{
+  "note": "Deterministic mocked scenario checks. LLM, PostgreSQL, and RAG integrations are stubbed; timings are not production latency.",
+  "scenarios": 5,
+  "runs": 10,
+  "passed": 10,
+  "results": [
+    {
+      "scenario": "medical_information",
+      "architecture": "multi_agent",
+      "passed": true,
+      "elapsed_ms": 0.133,
+      "llm_calls": 2,
+      "rag_queries": 1,
+      "price_queries": 0,
+      "slot_queries": 0,
+      "booking_writes": 0
+    },
+    {
+      "scenario": "medical_information",
+      "architecture": "single_agent",
+      "passed": true,
+      "elapsed_ms": 0.128,
+      "llm_calls": 1,
+      "rag_queries": 1,
+      "price_queries": 1,
+      "slot_queries": 1,
+      "booking_writes": 0
+    },
+    {
+      "scenario": "billing_price",
+      "architecture": "multi_agent",
+      "passed": true,
+      "elapsed_ms": 0.059,
+      "llm_calls": 2,
+      "rag_queries": 0,
+      "price_queries": 1,
+      "slot_queries": 0,
+      "booking_writes": 0
+    },
+    {
+      "scenario": "billing_price",
+      "architecture": "single_agent",
+      "passed": true,
+      "elapsed_ms": 0.052,
+      "llm_calls": 1,
+      "rag_queries": 1,
+      "price_queries": 1,
+      "slot_queries": 1,
+      "booking_writes": 0
+    },
+    {
+      "scenario": "appointment_availability",
+      "architecture": "multi_agent",
+      "passed": true,
+      "elapsed_ms": 0.061,
+      "llm_calls": 2,
+      "rag_queries": 0,
+      "price_queries": 0,
+      "slot_queries": 1,
+      "booking_writes": 0
+    },
+    {
+      "scenario": "appointment_availability",
+      "architecture": "single_agent",
+      "passed": true,
+      "elapsed_ms": 0.041,
+      "llm_calls": 1,
+      "rag_queries": 1,
+      "price_queries": 1,
+      "slot_queries": 1,
+      "booking_writes": 0
+    },
+    {
+      "scenario": "appointment_booking",
+      "architecture": "multi_agent",
+      "passed": true,
+      "elapsed_ms": 0.07,
+      "llm_calls": 2,
+      "rag_queries": 0,
+      "price_queries": 0,
+      "slot_queries": 1,
+      "booking_writes": 1
+    },
+    {
+      "scenario": "appointment_booking",
+      "architecture": "single_agent",
+      "passed": true,
+      "elapsed_ms": 0.052,
+      "llm_calls": 1,
+      "rag_queries": 1,
+      "price_queries": 1,
+      "slot_queries": 1,
+      "booking_writes": 1
+    },
+    {
+      "scenario": "emergency",
+      "architecture": "multi_agent",
+      "passed": true,
+      "elapsed_ms": 0.02,
+      "llm_calls": 1,
+      "rag_queries": 0,
+      "price_queries": 0,
+      "slot_queries": 0,
+      "booking_writes": 0
+    },
+    {
+      "scenario": "emergency",
+      "architecture": "single_agent",
+      "passed": true,
+      "elapsed_ms": 0.046,
+      "llm_calls": 1,
+      "rag_queries": 1,
+      "price_queries": 1,
+      "slot_queries": 1,
+      "booking_writes": 0
+    }
+  ]
+}

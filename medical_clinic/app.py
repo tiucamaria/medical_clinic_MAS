@@ -32,11 +32,6 @@ class FlowDashboard:
             "If you may be experiencing a medical emergency, contact local "
             "emergency services."
         )
-        st.warning(
-            "Request traces can include patient messages, prompts, and database "
-            "values. Use this app only in a trusted environment."
-        )
-
         if "messages" not in st.session_state:
             st.session_state.messages = [
                 {
