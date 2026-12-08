@@ -2,6 +2,21 @@
 
 ## Medical clinic assistant
 
+The assistant can:
+
+- Answer medical-information questions using relevant material retrieved from
+  the clinic's knowledge base. It does not diagnose or invent medical advice.
+- Look up clinic procedures and prices from the database.
+- Help book appointments by collecting patient and slot details, then checking
+  availability in the database. It can also find and cancel an appointment
+  after the patient explicitly confirms the cancellation.
+- Recognize possible emergencies and advise contacting local emergency
+  services.
+
+The default app routes requests to specialized agents for appointments,
+medical information, and billing. The Request trace tab shows how each request
+was routed and which model and database services were called.
+
 Run the assistant and its request-trace dashboard from the application
 directory:
 
